@@ -9,9 +9,11 @@
 // This is an adaptation, packaged as an extension, of the transparent panel
 // implemented by Jonas Dreßler for GNOME Shell (gnome-shell!2961, with
 // contributions by Alexander Mikhaylenko and Adrian Vovk). The logic below is
-// ported from js/ui/panel.js of that merge request. All credit for the
-// feature goes to its original authors; this extension only exists until the
-// feature is merged into GNOME Shell.
+// ported from js/ui/panel.js of that merge request, except for the decision
+// on whether the wallpaper allows a transparent panel, which is based on text
+// contrast (see panelHeuristic.js). All credit for the feature goes to its
+// original authors; this extension only exists until the feature is merged
+// into GNOME Shell.
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -22,6 +24,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {BackgroundAnalyzer} from './backgroundAnalyzer.js';
+import {evaluatePanel} from './panelHeuristic.js';
 
 // Width of the area checked at the left of the panel. The left box of the
 // panel changes its size too often, so a fixed width is used there.
@@ -157,18 +160,15 @@ class PanelTransparency {
     _sync() {
         const state = this._backgroundState;
 
-        // The overview, lock and login screens have their own panel styles.
-        // Like in gnome-shell!2961, the panel is only transparent on
-        // backgrounds that are notably dark or bright and not noisy.
+        // The overview, lock and login screens have their own panel styles
         const transparent =
             !this._inOverview &&
             !this._windowNear &&
             !St.Settings.get().high_contrast &&
             state !== null &&
-            !state.noisy &&
-            (state.dark || state.bright);
+            state.transparent;
 
-        this._setStyle(transparent ? state.bright : null);
+        this._setStyle(transparent ? state.darkText : null);
     }
 
     // Background tracking
@@ -300,10 +300,10 @@ class PanelTransparency {
         const analyzer = this._areaAnalyzer;
         const monitor = Main.layoutManager.primaryMonitor;
 
-        // Always assume the background is noisy if it can't be checked
-        const noisy = {noisy: true, dark: false, bright: false};
+        // Keep the panel opaque if the wallpaper can't be checked
+        const opaque = {transparent: false, darkText: false};
         if (!analyzer || !monitor)
-            return noisy;
+            return opaque;
 
         // Coordinates relative to the monitor. The panel sits at the top of
         // the primary monitor; its vertical position is not read from the
@@ -313,56 +313,38 @@ class PanelTransparency {
         const panelHeight = this._panel.height;
 
         if (panelWidth <= 0 || panelHeight <= 0)
-            return noisy;
+            return opaque;
 
-        const characteristics = analyzer.getCharacteristicsForArea(
+        // The whole panel, with a slightly bigger height to factor in sudden
+        // color changes right beneath it, decides the text color
+        const strip = analyzer.getCharacteristicsForArea(
             panelX, 0, panelWidth, Math.trunc(panelHeight * 1.2));
 
-        if (!characteristics.success)
-            return noisy;
-
-        let bgIsNoisy = characteristics.areaIsNoisy;
-
-        // Additionally, check the areas where widgets are most likely to be
-        // in, we want to have a stricter check for noisy wallpapers in these
-        // areas.
-        const additionalCheckAreas = [{x: panelX, width: BACKGROUND_CHECK_AREA_WIDTH}];
+        // The areas where the panel's text and icons are. As in
+        // gnome-shell!2961, the left box changes its size too often, so a
+        // fixed width is used there.
+        const textAreas = [{x: panelX, width: BACKGROUND_CHECK_AREA_WIDTH}];
         for (const box of [this._panel._centerBox, this._panel._rightBox]) {
             if (!box || box.width <= 0)
                 continue;
-            additionalCheckAreas.push({
+            textAreas.push({
                 x: box.get_transformed_position()[0] - monitor.x,
                 width: box.width,
             });
         }
 
-        for (const area of additionalCheckAreas) {
+        const textAreaCharacteristics = [];
+        for (const area of textAreas) {
             const x = Math.max(area.x, panelX);
             const width = Math.min(area.x + area.width, panelX + panelWidth) - x;
             if (width <= 0)
                 continue;
 
-            const boxCharacteristics = analyzer.getCharacteristicsForArea(
-                x, 0, width, panelHeight);
-
-            if (!boxCharacteristics.success)
-                continue;
-
-            bgIsNoisy ||= boxCharacteristics.areaIsNoisy;
-
-            // In case one area should have the opposite text color of the
-            // color we decided to use, always call the image noisy.
-            bgIsNoisy ||=
-                characteristics.areaIsBright !== boxCharacteristics.areaIsBright &&
-                Math.abs(characteristics.measured.meanLuminance -
-                         boxCharacteristics.measured.meanLuminance) > 15;
+            textAreaCharacteristics.push(analyzer.getCharacteristicsForArea(
+                x, 0, width, panelHeight));
         }
 
-        return {
-            noisy: bgIsNoisy,
-            dark: characteristics.areaIsDark,
-            bright: characteristics.areaIsBright,
-        };
+        return evaluatePanel(strip, textAreaCharacteristics);
     }
 
     // Window tracking

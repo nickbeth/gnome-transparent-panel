@@ -11,17 +11,15 @@
 // 16x16px tiles, and areas of the screen are mapped onto the image using the
 // same rules mutter uses to draw the background.
 //
-// The thresholds and the classification logic are taken unchanged from
-// gnome-shell!2961 (js/ui/background.js).
+// The acutance thresholds used to detect textured areas are taken unchanged
+// from gnome-shell!2961 (js/ui/background.js). Deciding whether text is
+// readable on an area is left to panelHeuristic.js.
 
 import Cogl from 'gi://Cogl';
 import GDesktopEnums from 'gi://GDesktopEnums';
 import Gio from 'gi://Gio';
 import Gly from 'gi://Gly';
 
-const LUMINANCE_DARK_THRESHOLD = 60;
-const LUMINANCE_BRIGHT_THRESHOLD = 140;
-const LUMINANCE_STD_NOISY_THRESHOLD = 28;
 const ACUTANCE_NOISY_THRESHOLD = 8;
 const ACUTANCE_STD_NOISY_THRESHOLD = 6;
 
@@ -37,41 +35,32 @@ const SECONDARY_COLOR_KEY = 'secondary-color';
 const COLOR_SHADING_TYPE_KEY = 'color-shading-type';
 
 /**
- * Classifies an area from its luminance and acutance statistics.
+ * Describes an area from its luminance and acutance statistics.
+ *
+ * The luminance range is the mean plus or minus one standard deviation. An
+ * area is textured if it has many sharp luminance changes, using the
+ * acutance rules of gnome-shell!2961.
  *
  * @param {object} info the statistics of the area
- * @returns {object} the characteristics of the area
+ * @returns {object} the description of the area
  */
-function characterize(info) {
+function describe(info) {
     const {meanLuminance, luminanceVariance, meanAcutance, acutanceVariance} = info;
-
-    let areaIsNoisy = false;
-    let areaIsDark = false;
-    let areaIsBright = false;
 
     const luminanceStd = Math.sqrt(Math.max(luminanceVariance, 0));
     const acutanceStd = Math.sqrt(Math.max(acutanceVariance, 0));
 
-    if (meanLuminance < LUMINANCE_DARK_THRESHOLD)
-        areaIsDark = true;
-    else if (meanLuminance > LUMINANCE_BRIGHT_THRESHOLD)
-        areaIsBright = true;
-
-    if (meanAcutance > ACUTANCE_NOISY_THRESHOLD ||
+    const textured =
+        meanAcutance > ACUTANCE_NOISY_THRESHOLD ||
         (meanAcutance * 4 > ACUTANCE_NOISY_THRESHOLD &&
-         acutanceStd > ACUTANCE_STD_NOISY_THRESHOLD) ||
-        luminanceStd > LUMINANCE_STD_NOISY_THRESHOLD ||
-        (areaIsDark &&
-         meanLuminance + luminanceStd > LUMINANCE_BRIGHT_THRESHOLD) ||
-        (areaIsBright &&
-         meanLuminance - luminanceStd < LUMINANCE_DARK_THRESHOLD))
-        areaIsNoisy = true;
+         acutanceStd > ACUTANCE_STD_NOISY_THRESHOLD);
 
     return {
         success: true,
-        areaIsNoisy,
-        areaIsDark,
-        areaIsBright,
+        meanLuminance,
+        minLuminance: Math.max(meanLuminance - luminanceStd, 0),
+        maxLuminance: Math.min(meanLuminance + luminanceStd, 255),
+        textured,
         measured: {
             meanLuminance,
             luminanceStd,
@@ -350,22 +339,24 @@ class ImageAreaAnalyzer {
             const info = this._getInfo(entry, x, y, width, height);
             if (!info)
                 return {success: false};
-            results.push(characterize(info));
+            results.push(describe(info));
         }
 
         if (results.length === 1)
             return results[0];
 
-        // A slideshow is blending between two images: use the one that
-        // dominates, but treat the area as noisy if the two disagree.
+        // A slideshow is blending between two images: the visible luminance
+        // moves between the two, so cover the range of both.
         const [first, second] = results;
         const result = this._progress < 0.5 ? first : second;
-        if (first.areaIsNoisy || second.areaIsNoisy ||
-            first.areaIsDark !== second.areaIsDark ||
-            first.areaIsBright !== second.areaIsBright)
-            result.areaIsNoisy = true;
-
-        return result;
+        return {
+            ...result,
+            meanLuminance: first.meanLuminance +
+                (second.meanLuminance - first.meanLuminance) * this._progress,
+            minLuminance: Math.min(first.minLuminance, second.minLuminance),
+            maxLuminance: Math.max(first.maxLuminance, second.maxLuminance),
+            textured: first.textured || second.textured,
+        };
     }
 }
 
@@ -389,7 +380,7 @@ class ColorAreaAnalyzer {
 
     getCharacteristicsForArea(x, y, width, height) {
         if (this._shading === GDesktopEnums.BackgroundShading.SOLID) {
-            return characterize({
+            return describe({
                 meanLuminance: this._primary,
                 luminanceVariance: 0,
                 meanAcutance: 0,
@@ -414,7 +405,7 @@ class ColorAreaAnalyzer {
         }
 
         const meanLuminance = sum / nSamples;
-        return characterize({
+        return describe({
             meanLuminance,
             luminanceVariance: sumSquares / nSamples - meanLuminance * meanLuminance,
             meanAcutance: (Math.abs(delta) / length) >> 2,
