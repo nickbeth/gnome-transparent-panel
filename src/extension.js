@@ -26,7 +26,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {BackgroundAnalyzer} from './backgroundAnalyzer.js';
 import {OverviewBackground} from './overviewBackground.js';
 import {evaluatePanel} from './panelHeuristic.js';
-import {TrayIconSilhouettes} from './trayIcons.js';
+import {TrayIcons} from './trayIcons.js';
 
 // Width of the area checked at the left of the panel. The left box of the
 // panel changes its size too often, so a fixed width is used there.
@@ -53,7 +53,7 @@ class PanelTransparency {
         this._settings = settings;
         this._overviewBackground = overviewBackground;
         this._panel = Main.panel;
-        this._trayIcons = new TrayIconSilhouettes(this._panel);
+        this._trayIcons = new TrayIcons(this._panel);
         this._analyzer = new BackgroundAnalyzer();
         this._areaAnalyzer = null;
         this._analyzedStripHeight = 0;
@@ -188,8 +188,8 @@ class PanelTransparency {
         else
             this._panel.remove_style_class_name(STYLE_SHADOW);
 
-        this._trayIcons?.setEnabled(
-            transparent && !!this._settings?.get_boolean('tray-icon-silhouettes'));
+        this._trayIcons?.setState(transparent,
+            !!this._settings?.get_boolean('tray-icon-silhouettes'));
     }
 
     _sync() {

@@ -6,15 +6,34 @@
 //
 // Symbolic icons already follow the panel text color through CSS; this is for
 // the pixmap and legacy icons, which CSS can't recolor.
+//
+// Also removes the solid background of the legacy icons that have no alpha
+// channel, which shows as a square on the transparent panel.
 
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
 import GObject from 'gi://GObject';
+import Shell from 'gi://Shell';
 
 // Prefix of the AppIndicator extension's entries in Main.panel.statusArea
 const INDICATOR_PREFIX = 'appindicator-';
 
-const EFFECT_NAME = 'transparent-panel-silhouette';
+const SILHOUETTE_EFFECT_NAME = 'transparent-panel-silhouette';
+const KEY_EFFECT_NAME = 'transparent-panel-background-key';
+
+// Position of the samples taken in the corners of a legacy icon, as a fraction
+// of its size. Far enough from the edges for the samples not to be blended
+// with what is around the icon.
+const KEY_CORNER_INSET = 0.12;
+
+// Largest color difference between the corners of a legacy icon for them to
+// be taken as its background
+const KEY_CORNER_SPREAD = 0.02;
+
+// Color distance from the background at which a pixel of a legacy icon starts
+// being opaque, and is fully opaque
+const KEY_START = 0.04;
+const KEY_END = 0.3;
 
 // Opacity of the parts of an icon that stand out from the rest of it, such as
 // a white glyph on a colored disc. They are cut out of the silhouette, to keep
@@ -92,11 +111,73 @@ class SilhouetteEffect extends Clutter.ShaderEffect {
     }
 });
 
-export class TrayIconSilhouettes {
+// Makes the solid background of a legacy icon transparent. Legacy icons with no
+// alpha channel are drawn on the color of the panel at the time the tray was
+// set up, and are opaque all over. For those, the background color is read
+// from the corners of the icon and keyed out. Icons with an alpha channel have
+// transparent corners and are left as they are.
+const BackgroundKeyEffect = GObject.registerClass(
+class BackgroundKeyEffect extends Clutter.ShaderEffect {
+    vfunc_paint(node, paintContext, flags) {
+        // The offscreen texture covers the paint box of the icon, which can be
+        // bigger than the icon itself. Pass where the icon is in it.
+        const actor = this.get_actor();
+        const [hasBox, box] = actor?.get_paint_box() ?? [false, null];
+        if (hasBox && box.get_width() > 0 && box.get_height() > 0) {
+            const {origin, size} = actor.get_transformed_extents();
+            const w = box.get_width();
+            const h = box.get_height();
+            this.set_uniform_float('content', 4, [
+                (origin.x - box.x1) / w,
+                (origin.y - box.y1) / h,
+                (origin.x + size.width - box.x1) / w,
+                (origin.y + size.height - box.y1) / h,
+            ]);
+        }
+
+        super.vfunc_paint(node, paintContext, flags);
+    }
+
+    vfunc_get_static_snippet() {
+        const inset = f(KEY_CORNER_INSET);
+        const decl = `
+            uniform vec4 content;
+
+            vec4 tp_corner(float x, float y) {
+                vec2 pos = mix(content.xy, content.zw, vec2(x, y));
+                return texture2D(cogl_sampler0, pos);
+            }
+        `;
+        const src = `
+            vec4 c0 = tp_corner(${inset}, ${inset});
+            vec4 c1 = tp_corner(1.0 - ${inset}, ${inset});
+            vec4 c2 = tp_corner(${inset}, 1.0 - ${inset});
+            vec4 c3 = tp_corner(1.0 - ${inset}, 1.0 - ${inset});
+
+            float opaque = min(min(c0.a, c1.a), min(c2.a, c3.a));
+            float spread = max(max(distance(c0.rgb, c1.rgb), distance(c0.rgb, c2.rgb)),
+                               distance(c0.rgb, c3.rgb));
+
+            if (opaque > 0.99 && spread < ${f(KEY_CORNER_SPREAD)}) {
+                vec3 key = c0.rgb;
+                vec4 c = cogl_color_out;
+                float alpha = c.a * smoothstep(${f(KEY_START)}, ${f(KEY_END)},
+                                               distance(c.rgb / max(c.a, 0.0001), key));
+
+                // Remove the background blended into antialiased edges
+                cogl_color_out = vec4(max(c.rgb - (c.a - alpha) * key, 0.0), alpha);
+            }
+        `;
+        return Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, decl, src);
+    }
+});
+
+export class TrayIcons {
     constructor(panel) {
         this._panel = panel;
-        this._enabled = false;
-        // Indicator button → silhouette effect, on the box holding its icon
+        this._transparent = false;
+        this._silhouettes = false;
+        // Indicator button → {silhouette, key} effects
         this._indicators = new Map();
 
         // Indicators are added to and moved between the panel boxes
@@ -115,18 +196,20 @@ export class TrayIconSilhouettes {
             box.disconnectObject(this);
         this._boxes = [];
 
-        this._enabled = false;
+        this._transparent = false;
         this._sync();
         this._panel = null;
     }
 
-    // Silhouettes are drawn only while enabled. Their color follows the panel
-    // text color through the indicators' style.
-    setEnabled(enabled) {
-        if (enabled === this._enabled)
+    // While the panel is transparent, legacy icons have their background
+    // removed, and with silhouettes, all icons are drawn in the panel text
+    // color. That color is read from the indicators' style.
+    setState(transparent, silhouettes) {
+        if (transparent === this._transparent && silhouettes === this._silhouettes)
             return;
 
-        this._enabled = enabled;
+        this._transparent = transparent;
+        this._silhouettes = silhouettes;
         this._sync();
     }
 
@@ -137,7 +220,7 @@ export class TrayIconSilhouettes {
     }
 
     _sync() {
-        const current = this._enabled ? new Set(this._getIndicators()) : new Set();
+        const current = this._transparent ? new Set(this._getIndicators()) : new Set();
 
         for (const indicator of this._indicators.keys()) {
             if (!current.has(indicator))
@@ -145,48 +228,72 @@ export class TrayIconSilhouettes {
         }
 
         for (const indicator of current) {
-            if (this._indicators.has(indicator))
-                this._updateColor(indicator);
-            else
+            if (!this._indicators.has(indicator))
                 this._track(indicator);
+            this._updateEffects(indicator);
         }
     }
 
     _track(indicator) {
-        // The box holding the icon, along with its overlay icon and label
-        const target = indicator.icon?.get_parent() ?? indicator.get_first_child();
-        if (!target)
-            return;
-
-        const effect = new SilhouetteEffect();
-        target.add_effect_with_name(EFFECT_NAME, effect);
-        this._indicators.set(indicator, {target, effect});
+        this._indicators.set(indicator, {silhouette: null, key: null});
 
         // The text color changes with hover and press states
         indicator.connectObject(
             'style-changed', () => this._updateColor(indicator),
             'destroy', () => this._indicators.delete(indicator),
             this);
-
-        this._updateColor(indicator);
     }
 
     _untrack(indicator) {
-        const {target, effect} = this._indicators.get(indicator);
+        this._setSilhouette(indicator, false);
+        this._setKey(indicator, false);
         this._indicators.delete(indicator);
-
         indicator.disconnectObject(this);
-        target.remove_effect(effect);
+    }
+
+    _updateEffects(indicator) {
+        this._setSilhouette(indicator, this._silhouettes);
+        this._setKey(indicator, indicator.icon instanceof Shell.TrayIcon);
+        this._updateColor(indicator);
+    }
+
+    _setSilhouette(indicator, enabled) {
+        const effects = this._indicators.get(indicator);
+
+        // The box holding the icon, along with its overlay icon and label
+        const target = indicator.icon?.get_parent() ?? indicator.get_first_child();
+
+        if (enabled && !effects.silhouette && target) {
+            effects.silhouette = new SilhouetteEffect();
+            target.add_effect_with_name(SILHOUETTE_EFFECT_NAME, effects.silhouette);
+        } else if (!enabled && effects.silhouette) {
+            effects.silhouette.get_actor()?.remove_effect(effects.silhouette);
+            effects.silhouette = null;
+        }
+    }
+
+    _setKey(indicator, enabled) {
+        const effects = this._indicators.get(indicator);
+        const target = indicator.icon;
+
+        if (enabled && !effects.key && target) {
+            effects.key = new BackgroundKeyEffect();
+            target.add_effect_with_name(KEY_EFFECT_NAME, effects.key);
+        } else if (!enabled && effects.key) {
+            effects.key.get_actor()?.remove_effect(effects.key);
+            effects.key = null;
+        }
     }
 
     _updateColor(indicator) {
+        const {silhouette} = this._indicators.get(indicator) ?? {};
+
         // The style is not computed yet while the indicator is unmapped;
         // style-changed is emitted once it is
         const themeNode = indicator.peek_theme_node();
-        if (!themeNode)
+        if (!silhouette || !themeNode)
             return;
 
-        const {effect} = this._indicators.get(indicator);
-        effect.setColor(themeNode.get_foreground_color());
+        silhouette.setColor(themeNode.get_foreground_color());
     }
 }

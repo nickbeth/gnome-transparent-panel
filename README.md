@@ -65,6 +65,9 @@ Log out and back in, then enable it from the Extensions app or with
   panel is transparent. This is off by default, since the icons lose their
   colors, such as unread badges. Symbolic icons follow the text color either
   way.
+- Legacy tray icons without transparency, which are drawn on a solid square of
+  the opaque panel color, have that square removed while the panel is
+  transparent.
 
 ## License
 
