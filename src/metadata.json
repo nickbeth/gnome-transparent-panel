@@ -6,5 +6,6 @@
   "shell-version": [
     "51"
   ],
-  "url": "https://github.com/nickbeth/gnome-transparent-panel"
+  "url": "https://github.com/nickbeth/gnome-transparent-panel",
+  "settings-schema": "org.gnome.shell.extensions.transparent-panel"
 }

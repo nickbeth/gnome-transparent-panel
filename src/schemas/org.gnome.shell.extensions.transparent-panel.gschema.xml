@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.transparent-panel"
+          path="/org/gnome/shell/extensions/transparent-panel/">
+    <key name="text-shadow" type="b">
+      <default>false</default>
+      <summary>Shadow under the panel text</summary>
+      <description>Draw a shadow under the text and icons of the transparent panel, as in the original merge request. The design mockups have no shadow.</description>
+    </key>
+  </schema>
+</schemalist>

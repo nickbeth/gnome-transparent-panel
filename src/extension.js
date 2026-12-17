@@ -44,9 +44,11 @@ const EVALUATE_DELAY_MS = 100;
 const STYLE_TRANSPARENT = 'transparent-panel';
 const STYLE_ON_DARK = 'transparent-panel-on-dark';
 const STYLE_ON_BRIGHT = 'transparent-panel-on-bright';
+const STYLE_SHADOW = 'transparent-panel-shadow';
 
 class PanelTransparency {
-    constructor() {
+    constructor(settings) {
+        this._settings = settings;
         this._panel = Main.panel;
         this._analyzer = new BackgroundAnalyzer();
         this._areaAnalyzer = null;
@@ -84,6 +86,9 @@ class PanelTransparency {
         St.Settings.get().connectObject('notify::high-contrast',
             () => this._sync(), this);
 
+        this._settings.connectObject('changed::text-shadow',
+            () => this._sync(), this);
+
         global.display.connectObject('window-created',
             (display, metaWindow) => this._onWindowCreated(metaWindow), this);
         global.window_manager.connectObject('switch-workspace',
@@ -116,6 +121,8 @@ class PanelTransparency {
         Main.overview.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         St.Settings.get().disconnectObject(this);
+        this._settings.disconnectObject(this);
+        this._settings = null;
         global.display.disconnectObject(this);
         global.window_manager.disconnectObject(this);
         for (const actor of [this._panel, this._panel._centerBox, this._panel._rightBox])
@@ -155,6 +162,11 @@ class PanelTransparency {
             this._panel.add_style_class_name(STYLE_ON_DARK);
         else
             this._panel.remove_style_class_name(STYLE_ON_DARK);
+
+        if (transparent && this._settings?.get_boolean('text-shadow'))
+            this._panel.add_style_class_name(STYLE_SHADOW);
+        else
+            this._panel.remove_style_class_name(STYLE_SHADOW);
     }
 
     _sync() {
@@ -425,7 +437,7 @@ class PanelTransparency {
 
 export default class TransparentPanelExtension extends Extension {
     enable() {
-        this._transparency = new PanelTransparency();
+        this._transparency = new PanelTransparency(this.getSettings());
     }
 
     disable() {

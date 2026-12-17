@@ -8,6 +8,9 @@
  * transparent-panel-on-dark:   wallpaper is notably dark, light text
  * transparent-panel-on-bright: wallpaper is notably bright, dark text
  *
+ * transparent-panel-shadow:    optional text and icon shadows, as in the
+ *                              merge request (off by default)
+ *
  * The classes are never set in the overview, on the lock screen or in high
  * contrast mode, which keep the stock styles.
  */
@@ -21,11 +24,6 @@
 
 #panel.transparent-panel-on-dark .panel-button {
   color: #eeeeee;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
-}
-
-#panel.transparent-panel-on-dark .panel-button StIcon {
-  icon-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
 #panel.transparent-panel-on-dark .panel-button:hover,
@@ -59,11 +57,6 @@
 
 #panel.transparent-panel-on-bright .panel-button {
   color: rgba(0, 0, 0, 0.75);
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.15);
-}
-
-#panel.transparent-panel-on-bright .panel-button StIcon {
-  icon-shadow: 0 1px 0 rgba(255, 255, 255, 0.15);
 }
 
 #panel.transparent-panel-on-bright .panel-button:hover,
@@ -91,6 +84,27 @@
 
 #panel.transparent-panel-on-bright .panel-button#panelActivities .workspace-dot {
   background-color: rgba(0, 0, 0, 0.75);
+}
+
+/*
+ * Optional shadows from the merge request. The design mockups have none, so
+ * they are off by default.
+ */
+
+#panel.transparent-panel-shadow.transparent-panel-on-dark .panel-button {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+#panel.transparent-panel-shadow.transparent-panel-on-dark .panel-button StIcon {
+  icon-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+#panel.transparent-panel-shadow.transparent-panel-on-bright .panel-button {
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+#panel.transparent-panel-shadow.transparent-panel-on-bright .panel-button StIcon {
+  icon-shadow: 0 1px 0 rgba(255, 255, 255, 0.15);
 }
 
 /*

@@ -5,7 +5,8 @@ BUILD_DIR := build
 ZIP := $(BUILD_DIR)/$(UUID).shell-extension.zip
 INSTALL_DIR := $(HOME)/.local/share/gnome-shell/extensions/$(UUID)
 
-SOURCES := $(wildcard $(SRC_DIR)/*.js) $(SRC_DIR)/metadata.json $(SRC_DIR)/stylesheet.css
+SOURCES := $(wildcard $(SRC_DIR)/*.js) $(SRC_DIR)/metadata.json $(SRC_DIR)/stylesheet.css \
+	$(wildcard $(SRC_DIR)/schemas/*.gschema.xml)
 
 .PHONY: all build install uninstall enable disable nested clean
 
@@ -16,7 +17,7 @@ build: $(ZIP)
 $(ZIP): $(SOURCES) LICENSE
 	@mkdir -p $(BUILD_DIR)
 	@rm -f $@
-	cd $(SRC_DIR) && zip -q -9 ../$@ $(notdir $(SOURCES))
+	cd $(SRC_DIR) && zip -q -9 ../$@ $(SOURCES:$(SRC_DIR)/%=%)
 	zip -q -9 $@ LICENSE
 	@echo "Built $@"
 
@@ -28,6 +29,7 @@ install: build
 		mkdir -p $(INSTALL_DIR); \
 		unzip -q $(ZIP) -d $(INSTALL_DIR); \
 	fi
+	glib-compile-schemas $(INSTALL_DIR)/schemas
 	@echo "Installed $(UUID)."
 	@echo "Log out and back in, then run 'make enable' (or use the Extensions app)."
 
