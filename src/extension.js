@@ -66,6 +66,7 @@ class PanelTransparency {
         this._inOverview = Main.overview.visible;
         this._windowNear = false;
         this._trackedActors = new Set();
+        this._unshownWindows = new Set();
         this._sourceIds = new Set();
         this._analyzeId = 0;
         this._evaluateId = 0;
@@ -148,6 +149,10 @@ class PanelTransparency {
         for (const actor of this._trackedActors)
             actor.disconnectObject(this);
         this._trackedActors.clear();
+
+        for (const metaWindow of this._unshownWindows)
+            metaWindow.disconnectObject(this);
+        this._unshownWindows.clear();
 
         this._bgManager?.disconnectObject(this);
         this._bgManager = null;
@@ -390,6 +395,18 @@ class PanelTransparency {
     // Window tracking
 
     _onWindowCreated(metaWindow) {
+        // A new window is only placed when it is first shown. Until then its
+        // frame rectangle is empty at the top left of the screen, which would
+        // make the panel flash opaque, so the window is ignored until shown.
+        this._unshownWindows.add(metaWindow);
+        metaWindow.connectObject(
+            'shown', () => {
+                this._forgetUnshownWindow(metaWindow);
+                this._updateWindowNearState();
+            },
+            'unmanaged', () => this._forgetUnshownWindow(metaWindow),
+            this);
+
         const actor = metaWindow.get_compositor_private();
         if (actor) {
             this._trackWindowActor(actor);
@@ -407,6 +424,11 @@ class PanelTransparency {
         });
         GLib.Source.set_name_by_id(id, '[transparent-panel] trackWindow');
         this._sourceIds.add(id);
+    }
+
+    _forgetUnshownWindow(metaWindow) {
+        metaWindow.disconnectObject(this);
+        this._unshownWindows.delete(metaWindow);
     }
 
     _trackWindowActor(actor) {
@@ -445,7 +467,8 @@ class PanelTransparency {
         // that are in the primary monitor and visible
         workspace ??= global.workspace_manager.get_active_workspace();
         const windows = workspace.list_windows().filter(metaWindow => {
-            return metaWindow.is_on_primary_monitor() &&
+            return !this._unshownWindows.has(metaWindow) &&
+                   metaWindow.is_on_primary_monitor() &&
                    metaWindow.showing_on_its_workspace() &&
                    metaWindow.get_window_type() !== Meta.WindowType.DESKTOP;
         });

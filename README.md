@@ -54,6 +54,8 @@ Log out and back in, then enable it from the Extensions app or with
 - The C changes to GNOME Shell that let the overview wallpaper extend behind
   the panel are not included. The same effect is recreated in JavaScript, by
   hooking into internal GNOME Shell functions.
+- Opening a window no longer makes the transparent panel flash opaque for a
+  moment.
 
 ## Additions
 
