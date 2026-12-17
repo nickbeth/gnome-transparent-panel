@@ -1,0 +1,60 @@
+# Transparent Panel
+
+![Transparent panel on a bright wallpaper](assets/concept-bright.png)
+![Transparent panel on a dark wallpaper](assets/concept-dark.png)
+
+A GNOME Shell extension that makes the top bar transparent when the wallpaper
+behind it allows it, as proposed in the GNOME design team's
+[GNOME Shell Design Dreams](https://blogs.gnome.org/shell-dev/2026/08/11/gnome-shell-design-dreams/)
+post, where the mockups above come from.
+
+## Credits
+
+This extension is not an original work. The transparent panel was designed
+by the GNOME design team and implemented for GNOME Shell by Jonas Dreßler
+in [gnome-shell!2961](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/2961),
+which addresses [gnome-shell#408](https://gitlab.gnome.org/GNOME/gnome-shell/-/issues/408).
+The original work consists of:
+
+- the panel logic and styles, by Jonas Dreßler, co-authored by
+  Alexander Mikhaylenko;
+- the wallpaper color analysis, by Jonas Dreßler, co-authored by
+  Benjamin Berg and proposed for mutter in
+  [mutter!434](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/434);
+- later updates to the merge request, including a rebase onto GNOME 45, by
+  Adrian Vovk.
+
+All credit for the feature goes to them. This extension is only a temporary
+adaptation of their code, so that the feature can be used until it is merged
+into GNOME Shell. Once that happens, the extension will be retired.
+
+## Installation
+
+The extension supports GNOME 51.
+
+```sh
+git clone https://github.com/nickbeth/gnome-transparent-panel.git
+cd gnome-transparent-panel
+make install
+```
+
+Log out and back in, then enable it from the Extensions app or with
+`make enable`.
+
+## Differences from the original
+
+- The wallpaper analysis relies on a mutter API that was never merged
+  ([mutter!434](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/434)),
+  so it is reimplemented inside the extension.
+- The panel turns transparent whenever its text keeps a contrast ratio of at
+  least 3:1 with the wallpaper, instead of only on notably dark or bright
+  wallpapers. Smooth mid-tone wallpapers get a transparent panel too.
+- The text shadow is off by default, to match the mockups. It can be turned on
+  in the preferences.
+- The overview changes that let the wallpaper extend behind the panel are not
+  included.
+
+## License
+
+GPL-2.0-or-later, like GNOME Shell, which the code is derived from. See
+[LICENSE](LICENSE).

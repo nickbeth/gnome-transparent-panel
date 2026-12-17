@@ -1,7 +1,7 @@
 {
   "uuid": "transparent-panel@nickbeth.github.io",
   "name": "Transparent Panel",
-  "description": "Makes the top bar transparent when the wallpaper behind it is dark or bright enough for the panel to stay readable, and opaque again when a window gets close to it.\n\nThis is a temporary adaptation of the transparent panel implemented by Jonas Dreßler for GNOME Shell (gnome-shell merge request 2961), packaged as an extension until the feature is merged into GNOME Shell. All credit for the feature goes to its original authors.",
+  "description": "Makes the top bar transparent when the wallpaper behind it is dark or bright enough for the panel to stay readable, and opaque again when a window gets close to it.\n\nThis extension is a temporary adaptation of the transparent panel that Jonas Dreßler implemented for GNOME Shell (gnome-shell merge request 2961). It will be retired once the feature is merged into GNOME Shell. All credit for the feature goes to its original authors.",
   "version-name": "1.0",
   "shell-version": [
     "51"
