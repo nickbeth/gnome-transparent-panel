@@ -61,6 +61,8 @@ Log out and back in, then enable it from the Extensions app or with
 
 ## Additions
 
+- When the panel text switches between light and dark, the old and new panel
+  crossfade instead of switching at once.
 - When switching workspaces with a touchpad gesture, the panel fades along
   with the slide instead of after it.
 - Optionally, the full-color icons of the

@@ -15,8 +15,10 @@
 // original authors; this extension only exists until the feature is merged
 // into GNOME Shell.
 
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 
@@ -43,10 +45,40 @@ const ANALYZE_DELAY_MS = 250;
 // Delay before re-evaluating the panel after its layout changed
 const EVALUATE_DELAY_MS = 100;
 
+// Duration of the crossfade when the panel text color changes. St
+// transitions only cross-fade backgrounds, not text and icon colors, so a
+// snapshot of the panel in its old style is faded out over the new one. It
+// matches the stock transition of the panel background.
+const CROSSFADE_MS = 250;
+
+// Time after which the style is changed without a crossfade if the snapshot
+// of the panel could not be taken
+const SNAPSHOT_TIMEOUT_MS = 200;
+
 const STYLE_TRANSPARENT = 'transparent-panel';
 const STYLE_ON_DARK = 'transparent-panel-on-dark';
 const STYLE_ON_BRIGHT = 'transparent-panel-on-bright';
 const STYLE_SHADOW = 'transparent-panel-shadow';
+
+// Keeps showing what its actor looked like when it was first painted
+const SnapshotEffect = GObject.registerClass({
+    GTypeName: 'TransparentPanelSnapshotEffect',
+    Signals: {'captured': {}},
+}, class SnapshotEffect extends Clutter.OffscreenEffect {
+    vfunc_paint(node, paintContext, flags) {
+        // Without the dirty flag, the image cached in the first paint is
+        // painted again instead of the actor
+        if (this._captured)
+            flags &= ~Clutter.EffectPaintFlags.ACTOR_DIRTY;
+
+        super.vfunc_paint(node, paintContext, flags);
+
+        if (!this._captured) {
+            this._captured = true;
+            this.emit('captured');
+        }
+    }
+});
 
 class PanelTransparency {
     constructor(settings, overviewBackground) {
@@ -72,15 +104,20 @@ class PanelTransparency {
         this._evaluateId = 0;
         this._connectId = 0;
 
+        this._darkText = false;
+        this._targetStyle = null;
+        this._capture = null;
+        this._snapshots = new Set();
+
         Main.overview.connectObject(
             'showing', () => {
                 this._inOverview = true;
-                this._sync();
+                this._sync(false);
             },
             'hiding', () => {
                 this._inOverview = false;
                 this._updateWindowNearState();
-                this._sync();
+                this._sync(false);
             }, this);
 
         Main.layoutManager.connectObject(
@@ -163,14 +200,138 @@ class PanelTransparency {
         this._analyzer = null;
         this._areaAnalyzer = null;
 
-        this._setStyle(null);
+        this._setStyle(null, false);
+        this._destroySnapshots();
         this._trayIcons.destroy();
         this._trayIcons = null;
         this._panel = null;
         this._overviewBackground = null;
     }
 
-    _setStyle(onBright) {
+    _canCrossfade() {
+        const {panelBox} = Main.layoutManager;
+
+        // The panel slides in during startup
+        return this._panel.mapped &&
+            panelBox.get_parent() !== null &&
+            panelBox.translation_x === 0 &&
+            panelBox.translation_y === 0;
+    }
+
+    _setStyle(onBright, animate = true) {
+        this._targetStyle = onBright;
+
+        if (!animate || !this._canCrossfade()) {
+            this._cancelSnapshot();
+            this._applyStyle(onBright);
+            return;
+        }
+
+        // The latest style is applied once the snapshot is taken
+        if (this._capture)
+            return;
+
+        if ((onBright === true) === this._darkText) {
+            this._applyStyle(onBright);
+            return;
+        }
+
+        this._takeSnapshot();
+    }
+
+    _takeSnapshot() {
+        // A clone of the panel, above it and nearly transparent until its
+        // first paint is cached. Fading snapshots of earlier changes stay
+        // above it.
+        const {panelBox} = Main.layoutManager;
+        const clone = new Clutter.Clone({source: this._panel, opacity: 1});
+        clone.add_constraint(new Clutter.BindConstraint({
+            source: panelBox,
+            coordinate: Clutter.BindCoordinate.POSITION,
+        }));
+        clone.add_constraint(new Clutter.BindConstraint({
+            source: this._panel,
+            coordinate: Clutter.BindCoordinate.SIZE,
+        }));
+
+        const effect = new SnapshotEffect();
+        clone.add_effect(effect);
+        panelBox.get_parent().insert_child_above(clone, panelBox);
+
+        const capture = {clone, laterId: 0, timeoutId: 0};
+        this._capture = capture;
+
+        // The style can't be changed while painting
+        effect.connect('captured', () => {
+            if (capture.laterId || this._capture !== capture)
+                return;
+
+            capture.laterId = global.compositor.get_laters().add(
+                Meta.LaterType.BEFORE_REDRAW, () => {
+                    capture.laterId = 0;
+                    this._finishSnapshot(true);
+                    return GLib.SOURCE_REMOVE;
+                });
+        });
+
+        capture.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+            SNAPSHOT_TIMEOUT_MS, () => {
+                capture.timeoutId = 0;
+                this._finishSnapshot(false);
+                return GLib.SOURCE_REMOVE;
+            });
+        GLib.Source.set_name_by_id(capture.timeoutId,
+            '[transparent-panel] snapshotTimeout');
+    }
+
+    _clearCapture() {
+        const capture = this._capture;
+        this._capture = null;
+
+        if (capture.laterId)
+            global.compositor.get_laters().remove(capture.laterId);
+        if (capture.timeoutId)
+            GLib.source_remove(capture.timeoutId);
+
+        return capture.clone;
+    }
+
+    _finishSnapshot(captured) {
+        const clone = this._clearCapture();
+        this._applyStyle(this._targetStyle);
+
+        if (!captured) {
+            clone.destroy();
+            return;
+        }
+
+        this._snapshots.add(clone);
+        clone.opacity = 255;
+        clone.ease({
+            opacity: 0,
+            duration: CROSSFADE_MS,
+            mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD,
+            onStopped: () => {
+                if (this._snapshots.delete(clone))
+                    clone.destroy();
+            },
+        });
+    }
+
+    _cancelSnapshot() {
+        if (this._capture)
+            this._clearCapture().destroy();
+    }
+
+    _destroySnapshots() {
+        this._cancelSnapshot();
+
+        const snapshots = [...this._snapshots];
+        this._snapshots.clear();
+        snapshots.forEach(clone => clone.destroy());
+    }
+
+    _applyStyle(onBright) {
         const transparent = onBright !== null;
 
         if (transparent)
@@ -193,11 +354,13 @@ class PanelTransparency {
         else
             this._panel.remove_style_class_name(STYLE_SHADOW);
 
+        this._darkText = onBright === true;
+
         this._trayIcons?.setState(transparent,
             !!this._settings?.get_boolean('tray-icon-silhouettes'));
     }
 
-    _sync() {
+    _sync(animate = true) {
         const state = this._backgroundState;
 
         const desktopTransparent =
@@ -209,7 +372,7 @@ class PanelTransparency {
         // The overview, lock and login screens have their own panel styles
         const transparent = desktopTransparent && !this._inOverview;
 
-        this._setStyle(transparent ? state.darkText : null);
+        this._setStyle(transparent ? state.darkText : null, animate);
 
         // The overview only extends its wallpaper behind a panel that is
         // transparent outside of it
