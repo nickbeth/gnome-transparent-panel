@@ -59,6 +59,12 @@ Log out and back in, then enable it from the Extensions app or with
 
 - When switching workspaces with a touchpad gesture, the panel fades along
   with the slide instead of after it.
+- Optionally, the full-color icons of the
+  [AppIndicator extension](https://github.com/ubuntu/gnome-shell-extension-appindicator),
+  legacy tray icons included, are drawn in the panel text color while the
+  panel is transparent. This is off by default, since the icons lose their
+  colors, such as unread badges. Symbolic icons follow the text color either
+  way.
 
 ## License
 

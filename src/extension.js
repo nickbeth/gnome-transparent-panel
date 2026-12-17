@@ -26,6 +26,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {BackgroundAnalyzer} from './backgroundAnalyzer.js';
 import {OverviewBackground} from './overviewBackground.js';
 import {evaluatePanel} from './panelHeuristic.js';
+import {TrayIconSilhouettes} from './trayIcons.js';
 
 // Width of the area checked at the left of the panel. The left box of the
 // panel changes its size too often, so a fixed width is used there.
@@ -52,6 +53,7 @@ class PanelTransparency {
         this._settings = settings;
         this._overviewBackground = overviewBackground;
         this._panel = Main.panel;
+        this._trayIcons = new TrayIconSilhouettes(this._panel);
         this._analyzer = new BackgroundAnalyzer();
         this._areaAnalyzer = null;
         this._analyzedStripHeight = 0;
@@ -88,8 +90,10 @@ class PanelTransparency {
         St.Settings.get().connectObject('notify::high-contrast',
             () => this._sync(), this);
 
-        this._settings.connectObject('changed::text-shadow',
-            () => this._sync(), this);
+        this._settings.connectObject(
+            'changed::text-shadow', () => this._sync(),
+            'changed::tray-icon-silhouettes', () => this._sync(),
+            this);
 
         global.display.connectObject('window-created',
             (display, metaWindow) => this._onWindowCreated(metaWindow), this);
@@ -155,6 +159,8 @@ class PanelTransparency {
         this._areaAnalyzer = null;
 
         this._setStyle(null);
+        this._trayIcons.destroy();
+        this._trayIcons = null;
         this._panel = null;
         this._overviewBackground = null;
     }
@@ -181,6 +187,9 @@ class PanelTransparency {
             this._panel.add_style_class_name(STYLE_SHADOW);
         else
             this._panel.remove_style_class_name(STYLE_SHADOW);
+
+        this._trayIcons?.setEnabled(
+            transparent && !!this._settings?.get_boolean('tray-icon-silhouettes'));
     }
 
     _sync() {

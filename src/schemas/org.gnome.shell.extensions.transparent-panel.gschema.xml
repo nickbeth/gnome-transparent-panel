@@ -7,5 +7,10 @@
       <summary>Shadow under the panel text</summary>
       <description>Draw a shadow under the text and icons of the transparent panel, as in the original merge request. The design mockups have no shadow.</description>
     </key>
+    <key name="tray-icon-silhouettes" type="b">
+      <default>false</default>
+      <summary>Recolor tray icons</summary>
+      <description>Draw the icons of the AppIndicator extension, including legacy tray icons, as silhouettes in the panel text color while the panel is transparent. Full-color icons lose their colors, such as unread badges.</description>
+    </key>
   </schema>
 </schemalist>

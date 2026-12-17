@@ -25,5 +25,14 @@ export default class TransparentPanelPreferences extends ExtensionPreferences {
 
         settings.bind('text-shadow', shadowRow, 'active',
             Gio.SettingsBindFlags.DEFAULT);
+
+        const trayRow = new Adw.SwitchRow({
+            title: _('Recolor Tray Icons'),
+            subtitle: _('Draw full-color AppIndicator and legacy tray icons in the panel text color. Their colors, such as unread badges, are lost.'),
+        });
+        group.add(trayRow);
+
+        settings.bind('tray-icon-silhouettes', trayRow, 'active',
+            Gio.SettingsBindFlags.DEFAULT);
     }
 }
