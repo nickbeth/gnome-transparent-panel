@@ -54,6 +54,11 @@ Log out and back in, then enable it from the Extensions app or with
 - The overview changes that let the wallpaper extend behind the panel are not
   included.
 
+## Additions
+
+- When switching workspaces with a touchpad gesture, the panel fades along
+  with the slide instead of after it.
+
 ## License
 
 GPL-2.0-or-later, like GNOME Shell, which the code is derived from. See

@@ -94,6 +94,15 @@ class PanelTransparency {
         global.window_manager.connectObject('switch-workspace',
             () => this._updateWindowNearState(), this);
 
+        // A workspace switched with a touchpad gesture only becomes active
+        // once the slide animation ends. Its windows are checked as soon as
+        // the gesture is released instead, so that the panel fades along
+        // with the slide rather than after it.
+        this._swipeTracker = Main.wm._workspaceAnimation?._swipeTracker ?? null;
+        this._swipeTracker?.connectObject('end',
+            (tracker, duration, endProgress) => this._onSwipeEnd(endProgress),
+            this);
+
         for (const actor of global.get_window_actors())
             this._trackWindowActor(actor);
 
@@ -125,6 +134,8 @@ class PanelTransparency {
         this._settings = null;
         global.display.disconnectObject(this);
         global.window_manager.disconnectObject(this);
+        this._swipeTracker?.disconnectObject(this);
+        this._swipeTracker = null;
         for (const actor of [this._panel, this._panel._centerBox, this._panel._rightBox])
             actor?.disconnectObject(this);
 
@@ -397,16 +408,26 @@ class PanelTransparency {
         this._updateWindowNearState();
     }
 
-    _updateWindowNearState() {
+    _onSwipeEnd(endProgress) {
+        // The stock handler, connected first, has already started the
+        // animation towards the workspace the gesture ends on
+        const monitorGroup =
+            Main.wm._workspaceAnimation?._switchData?.baseMonitorGroup;
+        const workspace = monitorGroup?.findClosestWorkspace?.(endProgress);
+        if (workspace)
+            this._updateWindowNearState(workspace);
+    }
+
+    _updateWindowNearState(workspace = null) {
         // Windows opened from the overview might be placed near the panel,
         // but the style should only be updated once the overview is hidden.
         if (this._inOverview)
             return;
 
-        // Get all the windows in the active workspace that are in the
-        // primary monitor and visible
-        const activeWorkspace = global.workspace_manager.get_active_workspace();
-        const windows = activeWorkspace.list_windows().filter(metaWindow => {
+        // Get all the windows in the workspace (by default the active one)
+        // that are in the primary monitor and visible
+        workspace ??= global.workspace_manager.get_active_workspace();
+        const windows = workspace.list_windows().filter(metaWindow => {
             return metaWindow.is_on_primary_monitor() &&
                    metaWindow.showing_on_its_workspace() &&
                    metaWindow.get_window_type() !== Meta.WindowType.DESKTOP;
