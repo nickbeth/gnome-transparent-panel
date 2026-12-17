@@ -56,6 +56,8 @@ Log out and back in, then enable it from the Extensions app or with
   hooking into internal GNOME Shell functions.
 - Opening a window no longer makes the transparent panel flash opaque for a
   moment.
+- With dark text, the colored parts of status icons, such as the fill of a
+  charging battery, are darker so that they stay readable.
 
 ## Additions
 

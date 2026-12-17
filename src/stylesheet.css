@@ -57,6 +57,14 @@
 
 #panel.transparent-panel-on-bright .panel-button {
   color: rgba(0, 0, 0, 0.75);
+  /*
+   * Colored parts of symbolic icons, such as the fill of a charging battery.
+   * The stock values are meant for the dark panel, so use darker ones that
+   * stay readable at icon size on a bright wallpaper.
+   */
+  success-color: #1b8553;
+  warning-color: #d4581e;
+  error-color: #c01c28;
 }
 
 #panel.transparent-panel-on-bright .panel-button:hover,
