@@ -51,8 +51,9 @@ Log out and back in, then enable it from the Extensions app or with
   wallpapers. Smooth mid-tone wallpapers get a transparent panel too.
 - The text shadow is off by default, to match the mockups. It can be turned on
   in the preferences.
-- The overview changes that let the wallpaper extend behind the panel are not
-  included.
+- The C changes to GNOME Shell that let the overview wallpaper extend behind
+  the panel are not included. The same effect is recreated in JavaScript, by
+  hooking into internal GNOME Shell functions.
 
 ## Additions
 

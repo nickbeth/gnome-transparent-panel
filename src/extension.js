@@ -24,6 +24,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {BackgroundAnalyzer} from './backgroundAnalyzer.js';
+import {OverviewBackground} from './overviewBackground.js';
 import {evaluatePanel} from './panelHeuristic.js';
 
 // Width of the area checked at the left of the panel. The left box of the
@@ -47,8 +48,9 @@ const STYLE_ON_BRIGHT = 'transparent-panel-on-bright';
 const STYLE_SHADOW = 'transparent-panel-shadow';
 
 class PanelTransparency {
-    constructor(settings) {
+    constructor(settings, overviewBackground) {
         this._settings = settings;
+        this._overviewBackground = overviewBackground;
         this._panel = Main.panel;
         this._analyzer = new BackgroundAnalyzer();
         this._areaAnalyzer = null;
@@ -154,6 +156,7 @@ class PanelTransparency {
 
         this._setStyle(null);
         this._panel = null;
+        this._overviewBackground = null;
     }
 
     _setStyle(onBright) {
@@ -183,15 +186,20 @@ class PanelTransparency {
     _sync() {
         const state = this._backgroundState;
 
-        // The overview, lock and login screens have their own panel styles
-        const transparent =
-            !this._inOverview &&
+        const desktopTransparent =
             !this._windowNear &&
             !St.Settings.get().high_contrast &&
             state !== null &&
             state.transparent;
 
+        // The overview, lock and login screens have their own panel styles
+        const transparent = desktopTransparent && !this._inOverview;
+
         this._setStyle(transparent ? state.darkText : null);
+
+        // The overview only extends its wallpaper behind a panel that is
+        // transparent outside of it
+        this._overviewBackground.setEnabled(desktopTransparent);
     }
 
     // Background tracking
@@ -458,11 +466,15 @@ class PanelTransparency {
 
 export default class TransparentPanelExtension extends Extension {
     enable() {
-        this._transparency = new PanelTransparency(this.getSettings());
+        this._overviewBackground = new OverviewBackground();
+        this._transparency = new PanelTransparency(this.getSettings(),
+            this._overviewBackground);
     }
 
     disable() {
         this._transparency.destroy();
         this._transparency = null;
+        this._overviewBackground.destroy();
+        this._overviewBackground = null;
     }
 }
