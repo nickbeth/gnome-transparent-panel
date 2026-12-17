@@ -24,6 +24,7 @@ import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {FADE_ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/background.js';
 
 import {BackgroundAnalyzer} from './backgroundAnalyzer.js';
 import {OverviewBackground} from './overviewBackground.js';
@@ -38,9 +39,9 @@ const BACKGROUND_CHECK_AREA_WIDTH = 300;
 // panel opaque
 const WINDOW_NEAR_DISTANCE = 5;
 
-// Delay before re-analyzing the wallpaper after it changed, to coalesce the
-// frequent updates of blending slideshows
-const ANALYZE_DELAY_MS = 250;
+// Delay before re-analyzing the wallpaper after a slideshow update, to
+// coalesce the frequent updates of blending slideshows
+const SLIDESHOW_ANALYZE_DELAY_MS = 250;
 
 // Delay before re-evaluating the panel after its layout changed
 const EVALUATE_DELAY_MS = 100;
@@ -102,6 +103,7 @@ class PanelTransparency {
         this._sourceIds = new Set();
         this._analyzeId = 0;
         this._evaluateId = 0;
+        this._wallpaperFadeEnd = 0;
         this._connectId = 0;
 
         this._darkText = false;
@@ -305,12 +307,19 @@ class PanelTransparency {
             return;
         }
 
+        // Follow the wallpaper if it is fading in
+        const fadeLeft =
+            this._wallpaperFadeEnd - GLib.get_monotonic_time() / 1000;
+        const followWallpaper = fadeLeft > CROSSFADE_MS;
+
         this._snapshots.add(clone);
         clone.opacity = 255;
         clone.ease({
             opacity: 0,
-            duration: CROSSFADE_MS,
-            mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD,
+            duration: followWallpaper ? fadeLeft : CROSSFADE_MS,
+            mode: followWallpaper
+                ? Clutter.AnimationMode.EASE_OUT_QUAD
+                : Clutter.AnimationMode.EASE_IN_OUT_QUAD,
             onStopped: () => {
                 if (this._snapshots.delete(clone))
                     clone.destroy();
@@ -403,9 +412,9 @@ class PanelTransparency {
 
         this._bgManager?.connectObject(
             'changed', () => {
-                // The wallpaper itself changed, its file may have been
-                // modified in place
-                this._analyzer.clearCache();
+                // The new wallpaper starts fading in
+                this._wallpaperFadeEnd =
+                    GLib.get_monotonic_time() / 1000 + FADE_ANIMATION_TIME;
                 this._onBackgroundChanged();
             },
             'loaded', () => this._onBackgroundChanged(),
@@ -424,17 +433,17 @@ class PanelTransparency {
 
             // Emitted when a slideshow moves on to new images
             this._background?.connectObject('changed',
-                () => this._queueAnalyze(), this);
+                () => this._queueAnalyze(SLIDESHOW_ANALYZE_DELAY_MS), this);
         }
 
-        this._queueAnalyze();
+        this._queueAnalyze(0);
     }
 
-    _queueAnalyze() {
+    _queueAnalyze(delay) {
         if (this._analyzeId)
             GLib.source_remove(this._analyzeId);
 
-        this._analyzeId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ANALYZE_DELAY_MS, () => {
+        this._analyzeId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
             this._analyzeId = 0;
             this._analyze().catch(logError);
             return GLib.SOURCE_REMOVE;
@@ -457,10 +466,15 @@ class PanelTransparency {
         const monitor = Main.layoutManager.primaryMonitor;
         const stripHeight = this._getStripHeight();
 
+        // The background manager emits 'loaded' once it can be drawn
+        const backgroundActor = this._bgManager?.backgroundActor ?? null;
+        if (this._background?.isLoaded === false)
+            return;
+
         let areaAnalyzer = null;
-        if (monitor && this._background && this._panel.height > 0) {
+        if (monitor && backgroundActor && this._panel.height > 0) {
             try {
-                areaAnalyzer = await this._analyzer.analyze(this._background,
+                areaAnalyzer = await this._analyzer.analyze(backgroundActor,
                     monitor, stripHeight, cancellable);
             } catch (e) {
                 if (cancellable.is_cancelled())
@@ -495,7 +509,7 @@ class PanelTransparency {
         if (this._getStripHeight() > this._analyzedStripHeight &&
             this._panel.height > 0) {
             // The panel grew past the analyzed area
-            this._queueAnalyze();
+            this._queueAnalyze(0);
             return;
         }
 

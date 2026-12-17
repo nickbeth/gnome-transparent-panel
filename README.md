@@ -45,7 +45,11 @@ Log out and back in, then enable it from the Extensions app or with
 
 - The wallpaper analysis relies on a mutter API that was never merged
   ([mutter!434](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/434)),
-  so it is reimplemented inside the extension.
+  so it is reimplemented inside the extension. Instead of analyzing the
+  wallpaper image, it renders the strip behind the panel from GNOME Shell's
+  own background and computes the same statistics on the GPU. It is ready as
+  soon as a new wallpaper starts fading in, and it measures what is on screen,
+  so sharpness is judged at the screen's resolution rather than the image's.
 - The panel turns transparent whenever its text keeps a contrast ratio of at
   least 3:1 with the wallpaper, instead of only on notably dark or bright
   wallpapers. Smooth mid-tone wallpapers get a transparent panel too.
@@ -62,7 +66,8 @@ Log out and back in, then enable it from the Extensions app or with
 ## Additions
 
 - When the panel text switches between light and dark, the old and new panel
-  crossfade instead of switching at once.
+  crossfade instead of switching at once. When the change comes from a new
+  wallpaper, the crossfade follows the wallpaper's own fade.
 - When switching workspaces with a touchpad gesture, the panel fades along
   with the slide instead of after it.
 - Optionally, the full-color icons of the

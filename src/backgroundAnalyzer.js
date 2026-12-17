@@ -6,33 +6,47 @@
 // meta_background_get_color_info(), an API proposed for mutter in
 // mutter!434 (Jonas Dreßler, Benjamin Berg) which never landed. This file
 // reimplements that API on the shell side so the feature can work on a
-// stock GNOME Shell: the wallpaper is decoded with glycin (the same loader
-// GNOME Shell uses), luminance and acutance statistics are collected in
-// 16x16px tiles, and areas of the screen are mapped onto the image using the
-// same rules mutter uses to draw the background.
+// stock GNOME Shell.
+//
+// Rather than decoding the wallpaper file again, the strip of the wallpaper
+// behind the panel is rendered from the shell's own background actor, so
+// it is exactly what is on screen (images in any style, colors, gradients
+// and slideshow blends) and is ready as soon as the shell has loaded it.
+// Luminance and acutance statistics are then collected in 16x16px tiles by
+// a shader, the same way as mutter!434, and only those statistics are read
+// back from the GPU.
 //
 // The acutance thresholds used to detect textured areas are taken unchanged
 // from gnome-shell!2961 (js/ui/background.js). Deciding whether text is
 // readable on an area is left to panelHeuristic.js.
 
+import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
-import GDesktopEnums from 'gi://GDesktopEnums';
 import Gio from 'gi://Gio';
-import Gly from 'gi://Gly';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const ACUTANCE_NOISY_THRESHOLD = 8;
 const ACUTANCE_STD_NOISY_THRESHOLD = 6;
 
-const STATS_TILE_SIZE = 16;
-const STATS_TILE_SHIFT = 4;
+// Size of the tiles the statistics are collected in, in physical pixels
+const TILE_SIZE = 16;
 
-// Keep the statistics of a few images around; slideshows blend between two
-// images and switching back and forth between wallpapers is common.
-const MAX_CACHED_IMAGES = 4;
+// Pixels of the statistics texture holding the statistics of one tile
+const PIXELS_PER_TILE = 4;
 
-const PRIMARY_COLOR_KEY = 'primary-color';
-const SECONDARY_COLOR_KEY = 'secondary-color';
-const COLOR_SHADING_TYPE_KEY = 'color-shading-type';
+// Margin that ClutterOffscreenEffect adds above and to the left of an actor
+// at integer coordinates, in logical pixels. Its texture is 3 logical pixels
+// bigger than the actor in each direction (see
+// _clutter_actor_box_enlarge_for_effects() in mutter).
+const OFFSCREEN_MARGIN = 2;
+const OFFSCREEN_PADDING = 3;
+
+Gio._promisify(Shell.Screenshot, 'composite_to_stream');
 
 /**
  * Describes an area from its luminance and acutance statistics.
@@ -70,16 +84,132 @@ function describe(info) {
     };
 }
 
+// Tells when its actor was painted, which renders the actor into the
+// offscreen texture of the effect
+const CaptureEffect = GObject.registerClass({
+    GTypeName: 'TransparentPanelCaptureEffect',
+    Signals: {'painted': {}},
+}, class CaptureEffect extends Clutter.OffscreenEffect {
+    vfunc_paint(node, paintContext, flags) {
+        super.vfunc_paint(node, paintContext, flags);
+        this.emit('painted');
+    }
+});
+
+// Computes the statistics of one tile of the captured strip for each pixel
+// of the statistics texture. Luminance uses the weights from
+// https://www.w3.org/TR/AERT/#color-contrast and acutance is the mean
+// absolute luminance difference to the four neighbouring pixels, both
+// computed the same way as in mutter!434. Each statistic is a mean, stored
+// as a 16-bit fraction in two color channels; the statistics of a tile are
+// spread over the RGB channels of PIXELS_PER_TILE pixels.
+const STATS_DECLARATIONS = `
+    uniform vec2 tp_texture_size;
+    uniform vec2 tp_origin;
+    uniform vec2 tp_strip_size;
+    uniform vec2 tp_capture_size;
+    uniform vec2 tp_output_size;
+
+    float tp_luminance(vec2 p) {
+        vec4 c = texture2D(cogl_sampler0, (tp_origin + p + 0.5) / tp_texture_size);
+        vec3 rgb = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
+        return floor(dot(floor(rgb * 255.0 + 0.5), vec3(0.299, 0.587, 0.114)));
+    }
+
+    void tp_neighbour(float l, vec2 p, inout float a, inout float a2, inout float n) {
+        float d = abs(l - tp_luminance(p));
+        a += floor(d / 4.0);
+        a2 += floor(d * d / 4.0);
+        n += 1.0;
+    }
+
+    vec2 tp_encode(float v) {
+        float q = floor(clamp(v, 0.0, 1.0) * 65535.0 + 0.5);
+        float high = floor(q / 256.0);
+        return vec2(high, q - high * 256.0) / 255.0;
+    }
+`;
+
+const STATS_SOURCE = `
+    vec2 o = floor(cogl_tex_coord0_in.st * tp_output_size);
+    float tile = floor(o.x / ${PIXELS_PER_TILE}.0);
+    float part = o.x - tile * ${PIXELS_PER_TILE}.0;
+    vec2 base = vec2(tile, o.y) * ${TILE_SIZE}.0;
+
+    float count = 0.0;
+    float sum = 0.0;
+    float sum2 = 0.0;
+    float acutance = 0.0;
+    float acutance2 = 0.0;
+    float weight = 0.0;
+
+    for (int j = 0; j < ${TILE_SIZE}; j++) {
+        for (int i = 0; i < ${TILE_SIZE}; i++) {
+            vec2 p = base + vec2(float(i), float(j));
+            if (p.x >= tp_strip_size.x || p.y >= tp_strip_size.y)
+                continue;
+
+            float l = tp_luminance(p);
+            float a = 0.0;
+            float a2 = 0.0;
+            float n = 0.0;
+            if (p.x > 0.0)
+                tp_neighbour(l, p - vec2(1.0, 0.0), a, a2, n);
+            if (p.x < tp_capture_size.x - 1.0)
+                tp_neighbour(l, p + vec2(1.0, 0.0), a, a2, n);
+            if (p.y > 0.0)
+                tp_neighbour(l, p - vec2(0.0, 1.0), a, a2, n);
+            if (p.y < tp_capture_size.y - 1.0)
+                tp_neighbour(l, p + vec2(0.0, 1.0), a, a2, n);
+
+            count += 1.0;
+            sum += l;
+            sum2 += l * l;
+            acutance += a;
+            acutance2 += a2;
+            weight += n / 4.0;
+        }
+    }
+
+    vec2 meanLuminance = tp_encode(count > 0.0 ? sum / count / 255.0 : 0.0);
+    vec2 meanLuminance2 = tp_encode(count > 0.0 ? sum2 / count / 65025.0 : 0.0);
+    vec2 meanAcutance = tp_encode(weight > 0.0 ? acutance / weight / 255.0 : 0.0);
+    vec2 meanAcutance2 = tp_encode(weight > 0.0 ? acutance2 / weight / 65025.0 : 0.0);
+    vec2 meanWeight = tp_encode(count > 0.0 ? weight / count : 0.0);
+
+    vec3 rgb;
+    if (part < 1.0)
+        rgb = vec3(meanLuminance, meanLuminance2.x);
+    else if (part < 2.0)
+        rgb = vec3(meanLuminance2.y, meanAcutance);
+    else if (part < 3.0)
+        rgb = vec3(meanAcutance2, meanWeight.x);
+    else
+        rgb = vec3(meanWeight.y, 0.0, 0.0);
+
+    cogl_color_out = vec4(rgb, 1.0);
+`;
+
+// Position of the high byte of each statistic in the bytes of a tile
+const MEAN_LUMINANCE = 0;
+const MEAN_LUMINANCE_SQUARES = 2;
+const MEAN_ACUTANCE = 4;
+const MEAN_ACUTANCE_SQUARES = 6;
+const MEAN_WEIGHT = 8;
+
+function cancelledError() {
+    return new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED,
+        'Operation was cancelled');
+}
+
 /**
- * Per-tile luminance and acutance sums for a horizontal band of an image.
+ * Per-tile luminance and acutance sums of the captured strip, in physical
+ * pixels.
  */
 class TileStats {
-    constructor(width, rowStart, rowEnd) {
-        this.width = width;
-        this.rowStart = rowStart;
-        this.rowEnd = rowEnd;
-        this.tilesX = Math.ceil(width / STATS_TILE_SIZE);
-        this.tilesY = Math.ceil(Math.max(rowEnd - rowStart, 0) / STATS_TILE_SIZE);
+    constructor(pixels, rowstride, channels, stripWidth, stripHeight) {
+        this.tilesX = Math.ceil(stripWidth / TILE_SIZE);
+        this.tilesY = Math.ceil(stripHeight / TILE_SIZE);
 
         const nTiles = this.tilesX * this.tilesY;
         this.luminanceSum = new Float64Array(nTiles);
@@ -88,17 +218,34 @@ class TileStats {
         this.acutanceSumSquares = new Float64Array(nTiles);
         this.acutanceWeight = new Float64Array(nTiles);
         this.count = new Float64Array(nTiles);
-    }
 
-    covers(rowStart, rowEnd) {
-        return rowStart >= this.rowStart && rowEnd <= this.rowEnd;
+        for (let ty = 0; ty < this.tilesY; ty++) {
+            for (let tx = 0; tx < this.tilesX; tx++) {
+                const offset = ty * rowstride + tx * PIXELS_PER_TILE * channels;
+                const byte = i => pixels[offset + Math.floor(i / 3) * channels + i % 3];
+                const value = i => (byte(i) * 256 + byte(i + 1)) / 65535;
+
+                const width = Math.min(TILE_SIZE, stripWidth - tx * TILE_SIZE);
+                const height = Math.min(TILE_SIZE, stripHeight - ty * TILE_SIZE);
+                const count = width * height;
+                const weight = value(MEAN_WEIGHT) * count;
+
+                const t = tx + ty * this.tilesX;
+                this.count[t] = count;
+                this.luminanceSum[t] = value(MEAN_LUMINANCE) * 255 * count;
+                this.luminanceSumSquares[t] = value(MEAN_LUMINANCE_SQUARES) * 65025 * count;
+                this.acutanceSum[t] = value(MEAN_ACUTANCE) * 255 * weight;
+                this.acutanceSumSquares[t] = value(MEAN_ACUTANCE_SQUARES) * 65025 * weight;
+                this.acutanceWeight[t] = weight;
+            }
+        }
     }
 
     query(x, y, width, height) {
-        const tx0 = Math.max(Math.floor(x / STATS_TILE_SIZE), 0);
-        const tx1 = Math.min(Math.ceil((x + width) / STATS_TILE_SIZE), this.tilesX);
-        const ty0 = Math.max(Math.floor((y - this.rowStart) / STATS_TILE_SIZE), 0);
-        const ty1 = Math.min(Math.ceil((y + height - this.rowStart) / STATS_TILE_SIZE), this.tilesY);
+        const tx0 = Math.max(Math.floor(x / TILE_SIZE), 0);
+        const tx1 = Math.min(Math.ceil((x + width) / TILE_SIZE), this.tilesX);
+        const ty0 = Math.max(Math.floor(y / TILE_SIZE), 0);
+        const ty1 = Math.min(Math.ceil((y + height) / TILE_SIZE), this.tilesY);
 
         let luminanceSum = 0, luminanceSumSquares = 0;
         let acutanceSum = 0, acutanceSumSquares = 0;
@@ -134,408 +281,203 @@ class TileStats {
 }
 
 /**
- * Collects tile statistics for the rows [rowStart, rowEnd) of an image.
- *
- * Luminance uses the weights from https://www.w3.org/TR/AERT/#color-contrast
- * and acutance is the mean absolute luminance difference to the four
- * neighbouring pixels, both computed the same way as in mutter!434.
- *
- * @param {Uint8Array} data pixel data, RGB or RGBA with 8 bits per channel
- * @param {number} stride bytes per row
- * @param {number} bpp bytes per pixel
- * @param {number} width image width
- * @param {number} height image height
- * @param {number} rowStart first row to analyze
- * @param {number} rowEnd row after the last one to analyze
- * @returns {TileStats}
+ * Answers area queries on the captured strip, in logical pixels relative to
+ * the monitor.
  */
-function computeTileStats(data, stride, bpp, width, height, rowStart, rowEnd) {
-    rowStart = Math.max(Math.floor(rowStart / STATS_TILE_SIZE) * STATS_TILE_SIZE, 0);
-    rowEnd = Math.min(Math.ceil(rowEnd / STATS_TILE_SIZE) * STATS_TILE_SIZE, height);
-
-    const stats = new TileStats(width, rowStart, rowEnd);
-    if (rowEnd <= rowStart || width <= 0)
-        return stats;
-
-    // Luminance of the analyzed rows plus one row above and below for the
-    // acutance of the edge rows
-    const lumStart = Math.max(rowStart - 1, 0);
-    const lumEnd = Math.min(rowEnd + 1, height);
-    const lum = new Uint8Array((lumEnd - lumStart) * width);
-
-    for (let y = lumStart; y < lumEnd; y++) {
-        let src = y * stride;
-        const dst = (y - lumStart) * width;
-        for (let x = 0; x < width; x++, src += bpp)
-            lum[dst + x] = (0.299 * data[src] + 0.587 * data[src + 1] + 0.114 * data[src + 2]) | 0;
-    }
-
-    const {tilesX} = stats;
-    for (let y = rowStart; y < rowEnd; y++) {
-        const row = (y - lumStart) * width;
-        const tileRow = ((y - rowStart) >> STATS_TILE_SHIFT) * tilesX;
-        const hasAbove = y > 0;
-        const hasBelow = y < height - 1;
-
-        for (let x = 0; x < width; x++) {
-            const l = lum[row + x];
-            let acutance = 0, acutanceSquares = 0, neighbours = 0, d;
-
-            if (x > 0) {
-                d = Math.abs(l - lum[row + x - 1]);
-                acutance += d >> 2;
-                acutanceSquares += (d * d) >> 2;
-                neighbours++;
-            }
-            if (x < width - 1) {
-                d = Math.abs(l - lum[row + x + 1]);
-                acutance += d >> 2;
-                acutanceSquares += (d * d) >> 2;
-                neighbours++;
-            }
-            if (hasAbove) {
-                d = Math.abs(l - lum[row - width + x]);
-                acutance += d >> 2;
-                acutanceSquares += (d * d) >> 2;
-                neighbours++;
-            }
-            if (hasBelow) {
-                d = Math.abs(l - lum[row + width + x]);
-                acutance += d >> 2;
-                acutanceSquares += (d * d) >> 2;
-                neighbours++;
-            }
-
-            const t = tileRow + (x >> STATS_TILE_SHIFT);
-            stats.luminanceSum[t] += l;
-            stats.luminanceSumSquares[t] += l * l;
-            stats.acutanceSum[t] += acutance;
-            stats.acutanceSumSquares[t] += acutanceSquares;
-            stats.acutanceWeight[t] += neighbours / 4;
-            stats.count[t]++;
-        }
-    }
-
-    return stats;
-}
-
-/**
- * Returns where a texture is drawn on a monitor, in physical pixels relative
- * to the monitor, mirroring get_texture_area() in mutter's meta-background.c.
- *
- * @param {number} style a GDesktopEnums.BackgroundStyle
- * @param {object} monitor the monitor geometry, in logical pixels
- * @param {number} scale the monitor scale
- * @param {number} texWidth texture width
- * @param {number} texHeight texture height
- * @returns {object} the texture area
- */
-function getTextureArea(style, monitor, scale, texWidth, texHeight) {
-    const monitorWidth = Math.trunc(monitor.width * scale);
-    const monitorHeight = Math.trunc(monitor.height * scale);
-
-    switch (style) {
-    case GDesktopEnums.BackgroundStyle.CENTERED:
-        return {
-            x: Math.trunc(monitorWidth / 2) - Math.trunc(texWidth / 2),
-            y: Math.trunc(monitorHeight / 2) - Math.trunc(texHeight / 2),
-            width: texWidth,
-            height: texHeight,
-        };
-
-    case GDesktopEnums.BackgroundStyle.SCALED:
-    case GDesktopEnums.BackgroundStyle.ZOOM: {
-        const xScale = monitorWidth / texWidth;
-        const yScale = monitorHeight / texHeight;
-        const fitWidth =
-            (style === GDesktopEnums.BackgroundStyle.SCALED && xScale < yScale) ||
-            (style === GDesktopEnums.BackgroundStyle.ZOOM && xScale > yScale);
-
-        if (fitWidth) {
-            const height = Math.trunc(texHeight * xScale);
-            return {
-                x: 0,
-                y: Math.trunc(monitorHeight / 2) - Math.trunc(height / 2),
-                width: monitorWidth,
-                height,
-            };
-        } else {
-            const width = Math.trunc(texWidth * yScale);
-            return {
-                x: Math.trunc(monitorWidth / 2) - Math.trunc(width / 2),
-                y: 0,
-                width,
-                height: monitorHeight,
-            };
-        }
-    }
-
-    case GDesktopEnums.BackgroundStyle.SPANNED: {
-        const [screenWidth, screenHeight] = global.display.get_size();
-        return {
-            x: -Math.trunc(monitor.x * scale),
-            y: -Math.trunc(monitor.y * scale),
-            width: Math.trunc(screenWidth * scale),
-            height: Math.trunc(screenHeight * scale),
-        };
-    }
-
-    case GDesktopEnums.BackgroundStyle.STRETCHED:
-    default:
-        return {x: 0, y: 0, width: monitorWidth, height: monitorHeight};
-    }
-}
-
-/**
- * Answers area queries for a wallpaper made of one image, or of two images
- * being blended by a slideshow.
- */
-class ImageAreaAnalyzer {
-    constructor(entries, style, monitor, scale, progress) {
-        this._entries = entries;
-        this._style = style;
-        this._monitor = monitor;
+class StripAreaAnalyzer {
+    constructor(stats, scale, stripHeight) {
+        this._stats = stats;
         this._scale = scale;
-        this._progress = progress;
-    }
-
-    _getInfo(entry, x, y, width, height) {
-        // Tiled wallpapers repeat the image across the screen, so the whole
-        // image is representative of any area of it.
-        if (this._style === GDesktopEnums.BackgroundStyle.WALLPAPER)
-            return entry.stats.query(0, 0, entry.width, entry.height);
-
-        const area = getTextureArea(this._style, this._monitor, this._scale,
-            entry.width, entry.height);
-        const xScale = entry.width / area.width;
-        const yScale = entry.height / area.height;
-
-        const imageX = (x * this._scale - area.x) * xScale;
-        const imageY = (y * this._scale - area.y) * yScale;
-        const imageWidth = width * this._scale * xScale;
-        const imageHeight = height * this._scale * yScale;
-
-        // Like mutter!434, refuse areas that are not fully covered by the
-        // image, since the background color shows there.
-        if (imageX < -0.5 || imageY < -0.5 ||
-            imageX + imageWidth > entry.width + 0.5 ||
-            imageY + imageHeight > entry.height + 0.5)
-            return null;
-
-        const x0 = Math.max(Math.floor(imageX), 0);
-        const y0 = Math.max(Math.floor(imageY), 0);
-        const x1 = Math.min(Math.ceil(imageX + imageWidth), entry.width);
-        const y1 = Math.min(Math.ceil(imageY + imageHeight), entry.height);
-
-        if (!entry.stats.covers(y0, y1))
-            return null;
-
-        return entry.stats.query(x0, y0, x1 - x0, y1 - y0);
+        this._stripHeight = stripHeight;
     }
 
     getCharacteristicsForArea(x, y, width, height) {
-        const results = [];
-        for (const entry of this._entries) {
-            const info = this._getInfo(entry, x, y, width, height);
-            if (!info)
-                return {success: false};
-            results.push(describe(info));
-        }
+        if (y < 0 || y + height > this._stripHeight)
+            return {success: false};
 
-        if (results.length === 1)
-            return results[0];
-
-        // A slideshow is blending between two images: the visible luminance
-        // moves between the two, so cover the range of both.
-        const [first, second] = results;
-        const result = this._progress < 0.5 ? first : second;
-        return {
-            ...result,
-            meanLuminance: first.meanLuminance +
-                (second.meanLuminance - first.meanLuminance) * this._progress,
-            minLuminance: Math.min(first.minLuminance, second.minLuminance),
-            maxLuminance: Math.max(first.maxLuminance, second.maxLuminance),
-            textured: first.textured || second.textured,
-        };
-    }
-}
-
-/**
- * Answers area queries for a solid color or gradient background.
- */
-class ColorAreaAnalyzer {
-    constructor(settings, monitor) {
-        const [, primary] = Cogl.Color.from_string(settings.get_string(PRIMARY_COLOR_KEY));
-        const [, secondary] = Cogl.Color.from_string(settings.get_string(SECONDARY_COLOR_KEY));
-
-        this._shading = settings.get_enum(COLOR_SHADING_TYPE_KEY);
-        this._primary = this._luminance(primary);
-        this._secondary = this._luminance(secondary);
-        this._monitor = monitor;
-    }
-
-    _luminance(color) {
-        return (0.299 * color.red + 0.587 * color.green + 0.114 * color.blue) | 0;
-    }
-
-    getCharacteristicsForArea(x, y, width, height) {
-        if (this._shading === GDesktopEnums.BackgroundShading.SOLID) {
-            return describe({
-                meanLuminance: this._primary,
-                luminanceVariance: 0,
-                meanAcutance: 0,
-                acutanceVariance: 0,
-            });
-        }
-
-        const vertical = this._shading === GDesktopEnums.BackgroundShading.VERTICAL;
-        const length = vertical ? this._monitor.height : this._monitor.width;
-        const start = vertical ? y : x;
-        const size = vertical ? height : width;
-        const delta = this._secondary - this._primary;
-
-        // Sample the gradient across the area
-        const nSamples = 32;
-        let sum = 0, sumSquares = 0;
-        for (let i = 0; i < nSamples; i++) {
-            const t = (start + (i + 0.5) * size / nSamples) / length;
-            const l = this._primary + delta * Math.min(Math.max(t, 0), 1);
-            sum += l;
-            sumSquares += l * l;
-        }
-
-        const meanLuminance = sum / nSamples;
-        return describe({
-            meanLuminance,
-            luminanceVariance: sumSquares / nSamples - meanLuminance * meanLuminance,
-            meanAcutance: (Math.abs(delta) / length) >> 2,
-            acutanceVariance: 0,
-        });
+        const s = this._scale;
+        const info = this._stats.query(x * s, y * s, width * s, height * s);
+        return info ? describe(info) : {success: false};
     }
 }
 
 export class BackgroundAnalyzer {
     constructor() {
-        this._cache = new Map(); // uri -> {width, height, stats}
-
-        Gio._promisify(Gly.Loader.prototype, 'load_async');
-        Gio._promisify(Gly.Image.prototype, 'next_frame_async');
+        this._captures = new Set();
     }
 
     destroy() {
-        this._cache.clear();
-    }
-
-    clearCache() {
-        this._cache.clear();
+        for (const cancel of [...this._captures])
+            cancel();
     }
 
     /**
-     * Prepares an analyzer for the wallpaper currently shown by a background.
+     * Prepares an analyzer for the strip at the top of a monitor, as drawn
+     * by its background actor.
      *
-     * @param {Meta.Background} background a background created by
-     *   GNOME Shell's BackgroundSource
+     * @param {Meta.BackgroundActor} backgroundActor the background actor of
+     *   the monitor
      * @param {object} monitor the monitor showing the background
      * @param {number} stripHeight height of the band at the top of the
      *   monitor that will be queried, in logical pixels
-     * @param {Gio.Cancellable} cancellable a cancellable
+     * @param {Gio.Cancellable} [cancellable] a cancellable
      * @returns {Promise<object>} an object with a
      *   getCharacteristicsForArea(x, y, width, height) method, taking
-     *   coordinates relative to the monitor
+     *   logical coordinates relative to the monitor
      */
-    async analyze(background, monitor, stripHeight, cancellable) {
-        // These are set up by GNOME Shell's Background class (background.js)
-        const style = background._style;
-        const animation = background._animation;
+    async analyze(backgroundActor, monitor, stripHeight, cancellable = null) {
+        stripHeight = Math.min(stripHeight, monitor.height);
 
-        let files = [];
-        let progress = 0;
-        if (animation) {
-            files = animation.keyFrameFiles ?? [];
-            progress = animation.transitionProgress ?? 0;
-        } else if (background._file) {
-            files = [background._file];
-        }
+        // One more row for the acutance of the bottom row
+        const captureHeight = Math.min(stripHeight + 1, monitor.height);
+        const {texture, scale} = await this._capture(backgroundActor, monitor,
+            captureHeight, cancellable);
 
-        if (files.length === 0 || style === GDesktopEnums.BackgroundStyle.NONE)
-            return new ColorAreaAnalyzer(background._settings, monitor);
+        const stats = await this._computeStats(texture, scale,
+            monitor.width * scale, stripHeight * scale, captureHeight * scale);
 
-        const scale = monitor.geometry_scale ?? 1;
-        const entries = [];
-        for (const file of files.slice(0, 2)) {
-            // eslint-disable-next-line no-await-in-loop
-            entries.push(await this._getImageStats(file, style, monitor, scale,
-                stripHeight, cancellable));
-        }
+        if (cancellable?.is_cancelled())
+            throw cancelledError();
 
-        return new ImageAreaAnalyzer(entries, style, monitor, scale, progress);
+        return new StripAreaAnalyzer(stats, scale, stripHeight);
     }
 
-    _getRowRange(style, monitor, scale, width, height, stripHeight) {
-        if (style === GDesktopEnums.BackgroundStyle.WALLPAPER)
-            return [0, height];
-
-        const area = getTextureArea(style, monitor, scale, width, height);
-        const yScale = height / area.height;
-        const rowStart = Math.floor((0 - area.y) * yScale);
-        const rowEnd = Math.ceil((stripHeight * scale - area.y) * yScale);
-
-        return [
-            Math.min(Math.max(rowStart, 0), height),
-            Math.min(Math.max(rowEnd, 0), height),
-        ];
-    }
-
-    async _getImageStats(file, style, monitor, scale, stripHeight, cancellable) {
-        const uri = file.get_uri();
-
-        const cached = this._cache.get(uri);
-        if (cached) {
-            const [rowStart, rowEnd] = this._getRowRange(style, monitor, scale,
-                cached.width, cached.height, stripHeight);
-            if (cached.stats.covers(rowStart, rowEnd)) {
-                // Move to the end of the LRU order
-                this._cache.delete(uri);
-                this._cache.set(uri, cached);
-                return cached;
+    _capture(backgroundActor, monitor, height, cancellable) {
+        return new Promise((resolve, reject) => {
+            if (cancellable?.is_cancelled()) {
+                reject(cancelledError());
+                return;
             }
+
+            // A copy of the background, clipped to the strip and nearly
+            // transparent, below everything else. It has its own content, as
+            // the content of the shell's background actor only draws the
+            // parts that the window group found visible in the last frame.
+            const container = new Clutter.Actor({
+                x: monitor.x,
+                y: monitor.y,
+                width: monitor.width,
+                height,
+                clip_to_allocation: true,
+                opacity: 1,
+            });
+            const copy = new Meta.BackgroundActor({
+                meta_display: global.display,
+                monitor: monitor.index,
+                width: monitor.width,
+                height: monitor.height,
+            });
+            const {content} = backgroundActor;
+            copy.content.set({
+                background: content.background,
+                vignette: content.vignette,
+                vignette_sharpness: content.vignette_sharpness,
+                brightness: content.brightness,
+            });
+            container.add_child(copy);
+
+            const effect = new CaptureEffect();
+            container.add_effect(effect);
+
+            let idleId = 0;
+            let cancelId = 0;
+
+            const finish = error => {
+                if (!this._captures.delete(cancel))
+                    return;
+
+                if (idleId)
+                    GLib.source_remove(idleId);
+                if (cancelId)
+                    cancellable.disconnect(cancelId);
+
+                const texture = error ? null : effect.get_texture();
+                container.destroy();
+
+                if (error) {
+                    reject(error);
+                } else if (!texture) {
+                    reject(new Error('The wallpaper could not be captured'));
+                } else {
+                    const scale = Math.round(texture.get_width() /
+                        (monitor.width + OFFSCREEN_PADDING));
+                    resolve({texture, scale});
+                }
+            };
+            const cancel = () => finish(cancelledError());
+            this._captures.add(cancel);
+
+            // The texture is drawn by the paint nodes the effect adds, after
+            // its paint vfunc
+            effect.connect('painted', () => {
+                if (idleId)
+                    return;
+                idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                    idleId = 0;
+                    finish(null);
+                    return GLib.SOURCE_REMOVE;
+                });
+            });
+
+            // Not finished from the handler, which may run in the middle of
+            // the call to cancel()
+            cancelId = cancellable?.connect(() => {
+                GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                    cancel();
+                    return GLib.SOURCE_REMOVE;
+                });
+            }) ?? 0;
+
+            Main.layoutManager.uiGroup.insert_child_below(container, null);
+        });
+    }
+
+    async _computeStats(texture, scale, stripWidth, stripHeight, captureHeight) {
+        const tilesX = Math.ceil(stripWidth / TILE_SIZE);
+        const tilesY = Math.ceil(stripHeight / TILE_SIZE);
+        const outputWidth = tilesX * PIXELS_PER_TILE;
+        const outputHeight = tilesY;
+
+        const ctx = global.stage.context.get_backend().get_cogl_context();
+        const output = Cogl.Texture2D.new_with_size(ctx, outputWidth, outputHeight);
+        const framebuffer = Cogl.Offscreen.new_with_texture(output);
+        framebuffer.allocate();
+        framebuffer.orthographic(0, 0, outputWidth, outputHeight, -1, 1);
+
+        const pipeline = Cogl.Pipeline.new(ctx);
+        pipeline.set_layer_texture(0, texture);
+        pipeline.set_layer_filters(0,
+            Cogl.PipelineFilter.NEAREST, Cogl.PipelineFilter.NEAREST);
+        pipeline.set_blend('RGBA = ADD(SRC_COLOR, 0)');
+        pipeline.add_snippet(Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT,
+            STATS_DECLARATIONS, STATS_SOURCE));
+
+        const origin = OFFSCREEN_MARGIN * scale;
+        const uniforms = {
+            tp_texture_size: [texture.get_width(), texture.get_height()],
+            tp_origin: [origin, origin],
+            tp_strip_size: [stripWidth, stripHeight],
+            tp_capture_size: [stripWidth, captureHeight],
+            tp_output_size: [outputWidth, outputHeight],
+        };
+        for (const [name, value] of Object.entries(uniforms)) {
+            pipeline.set_uniform_float(pipeline.get_uniform_location(name),
+                2, 1, value);
         }
 
-        const loader = Gly.Loader.new(file);
-        loader.set_accepted_memory_formats(
-            Gly.MemoryFormatSelection.R8G8B8A8 |
-            Gly.MemoryFormatSelection.R8G8B8);
+        framebuffer.draw_rectangle(pipeline, 0, 0, outputWidth, outputHeight);
 
-        const image = await loader.load_async(cancellable);
-        const frame = await image.next_frame_async(cancellable);
+        // Reading the texture back doesn't flush the drawing queued on the
+        // framebuffer
+        framebuffer.flush();
 
-        const width = frame.get_width();
-        const height = frame.get_height();
-        const stride = frame.get_stride();
-        const format = frame.get_memory_format();
+        // Reads the statistics back, and PNG-encodes them on the side
+        const stream = Gio.MemoryOutputStream.new_resizable();
+        const pixbuf = await Shell.Screenshot.composite_to_stream(output,
+            0, 0, -1, -1, 1, null, 0, 0, 1, stream);
+        stream.close(null);
 
-        let bpp;
-        if (format === Gly.MemoryFormat.R8G8B8A8)
-            bpp = 4;
-        else if (format === Gly.MemoryFormat.R8G8B8)
-            bpp = 3;
-        else
-            throw new Error(`Unexpected memory format ${format}`);
-
-        const [rowStart, rowEnd] = this._getRowRange(style, monitor, scale,
-            width, height, stripHeight);
-
-        const data = frame.get_buf_bytes().get_data();
-        const stats = computeTileStats(data, stride, bpp, width, height,
-            rowStart, rowEnd);
-
-        const entry = {width, height, stats};
-        this._cache.delete(uri);
-        this._cache.set(uri, entry);
-
-        while (this._cache.size > MAX_CACHED_IMAGES)
-            this._cache.delete(this._cache.keys().next().value);
-
-        return entry;
+        return new TileStats(pixbuf.get_pixels(), pixbuf.get_rowstride(),
+            pixbuf.get_n_channels(), stripWidth, stripHeight);
     }
 }
