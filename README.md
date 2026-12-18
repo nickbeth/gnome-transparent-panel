@@ -30,7 +30,7 @@ into GNOME Shell. Once that happens, the extension will be retired.
 
 ## Installation
 
-The extension supports GNOME 51.
+The extension supports GNOME 48 to 51.
 
 ```sh
 git clone https://github.com/nickbeth/gnome-transparent-panel.git

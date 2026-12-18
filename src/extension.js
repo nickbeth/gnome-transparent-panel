@@ -24,12 +24,16 @@ import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {FADE_ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/background.js';
+import * as Background from 'resource:///org/gnome/shell/ui/background.js';
 
 import {BackgroundAnalyzer} from './backgroundAnalyzer.js';
 import {OverviewBackground} from './overviewBackground.js';
 import {evaluatePanel} from './panelHeuristic.js';
 import {TrayIcons} from './trayIcons.js';
+
+// Duration of the wallpaper fade-in. Exported by GNOME Shell since 50, and
+// 1000ms in the earlier versions.
+const FADE_ANIMATION_TIME = Background.FADE_ANIMATION_TIME ?? 1000;
 
 // Width of the area checked at the left of the panel. The left box of the
 // panel changes its size too often, so a fixed width is used there.

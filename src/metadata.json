@@ -4,6 +4,9 @@
   "description": "Makes the top bar transparent when the wallpaper behind it is smooth enough for the panel text to stay readable. The text turns light or dark, whichever contrasts better with the wallpaper. The panel turns opaque again on busy wallpapers and when a window gets close to it.\n\nThis extension is a temporary adaptation of the transparent panel that Jonas Dreßler implemented for GNOME Shell (gnome-shell merge request 2961). It will be retired once the feature is merged into GNOME Shell. All credit for the feature goes to its original authors.\n\nUnlike the original, which only accepted notably dark or bright wallpapers, this adaptation decides based on text contrast (at least 3:1, the WCAG minimum for bold text), so smooth mid-tone wallpapers get a transparent panel too.",
   "version-name": "1.0",
   "shell-version": [
+    "48",
+    "49",
+    "50",
     "51"
   ],
   "url": "https://github.com/nickbeth/gnome-transparent-panel",

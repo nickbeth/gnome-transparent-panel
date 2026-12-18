@@ -53,24 +53,69 @@ const TEXT_COLOR_DISTANCE = 0.1;
 
 const f = n => n.toFixed(4);
 
+// Draws its actor through a fragment shader snippet, which edits
+// cogl_color_out. Clutter.ShaderEffect only takes snippets since GNOME 51, and
+// Shell.GLSLEffect, which did before, was removed in 51, so the snippet is
+// added here to the pipeline of the offscreen texture on all versions.
+const SnippetEffect = GObject.registerClass(
+class SnippetEffect extends Clutter.OffscreenEffect {
+    _init(params) {
+        super._init(params);
+        this._uniforms = new Map();
+        this._pipeline = null;
+    }
+
+    // Returns the snippet of the effect, created once per class so that its
+    // shader program is shared
+    _getSnippet() {
+        const klass = this.constructor;
+        if (!Object.hasOwn(klass, '_snippet'))
+            klass._snippet = this.createSnippet();
+        return klass._snippet;
+    }
+
+    // Takes effect on the next paint
+    setUniform(name, value) {
+        this._uniforms.set(name, value);
+    }
+
+    vfunc_paint_target(node, paintContext) {
+        // The pipeline is created again along with the offscreen texture
+        const pipeline = this.get_pipeline();
+        if (pipeline && pipeline !== this._pipeline) {
+            pipeline.add_snippet(this._getSnippet());
+            this._pipeline = pipeline;
+        }
+
+        if (pipeline) {
+            for (const [name, value] of this._uniforms) {
+                pipeline.set_uniform_float(pipeline.get_uniform_location(name),
+                    value.length, 1, value);
+            }
+        }
+
+        super.vfunc_paint_target(node, paintContext);
+    }
+});
+
 // Tints an actor with a color, keeping its shape. Parts with about the icon's
 // average luminance are opaque, so single-color icons become solid whatever
 // their color; parts that stand out are cut out.
 const SilhouetteEffect = GObject.registerClass(
-class SilhouetteEffect extends Clutter.ShaderEffect {
+class SilhouetteEffect extends SnippetEffect {
     _init() {
         super._init();
         this.setColor(new Cogl.Color({red: 255, green: 255, blue: 255, alpha: 255}));
     }
 
     setColor(color) {
-        this.set_uniform_float('tint', 4, [
+        this.setUniform('tint', [
             color.red / 255, color.green / 255, color.blue / 255, color.alpha / 255,
         ]);
         this.queue_repaint();
     }
 
-    vfunc_get_static_snippet() {
+    createSnippet() {
         const decl = `
             uniform vec4 tint;
 
@@ -117,7 +162,7 @@ class SilhouetteEffect extends Clutter.ShaderEffect {
 // from the corners of the icon and keyed out. Icons with an alpha channel have
 // transparent corners and are left as they are.
 const BackgroundKeyEffect = GObject.registerClass(
-class BackgroundKeyEffect extends Clutter.ShaderEffect {
+class BackgroundKeyEffect extends SnippetEffect {
     vfunc_paint(node, paintContext, flags) {
         // The offscreen texture covers the paint box of the icon, which can be
         // bigger than the icon itself. Pass where the icon is in it.
@@ -127,7 +172,7 @@ class BackgroundKeyEffect extends Clutter.ShaderEffect {
             const {origin, size} = actor.get_transformed_extents();
             const w = box.get_width();
             const h = box.get_height();
-            this.set_uniform_float('content', 4, [
+            this.setUniform('content', [
                 (origin.x - box.x1) / w,
                 (origin.y - box.y1) / h,
                 (origin.x + size.width - box.x1) / w,
@@ -138,7 +183,7 @@ class BackgroundKeyEffect extends Clutter.ShaderEffect {
         super.vfunc_paint(node, paintContext, flags);
     }
 
-    vfunc_get_static_snippet() {
+    createSnippet() {
         const inset = f(KEY_CORNER_INSET);
         const decl = `
             uniform vec4 content;
