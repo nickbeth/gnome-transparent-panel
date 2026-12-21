@@ -60,19 +60,27 @@ export function textContrast(darkText, luminance) {
  * @param {object} strip the description of the whole panel strip
  * @param {object[]} textAreas the descriptions of the parts of the panel
  *   that hold text
+ * @param {boolean} [force] make the panel transparent even when its text
+ *   lacks contrast with the wallpaper
  * @returns {object} whether the panel can be transparent, and whether it
  *   needs dark text
  */
-export function evaluatePanel(strip, textAreas) {
+export function evaluatePanel(strip, textAreas, force = false) {
     const opaque = {transparent: false, darkText: false};
 
-    if (!strip?.success || textAreas.length === 0)
+    if (!strip?.success)
         return opaque;
 
     // Pick the text color that stands out best from the panel as a whole
     const darkText =
         textContrast(true, strip.meanLuminance) >
         textContrast(false, strip.meanLuminance);
+
+    if (force)
+        return {transparent: true, darkText};
+
+    if (textAreas.length === 0)
+        return opaque;
 
     for (const area of textAreas) {
         if (!area?.success || area.textured)

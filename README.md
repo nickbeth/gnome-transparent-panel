@@ -65,6 +65,9 @@ Log out and back in, then enable it from the Extensions app or with
 
 ## Additions
 
+- Optionally, the panel stays transparent even when its text lacks contrast
+  with the wallpaper. This is off by default. The text color still follows the
+  wallpaper, and the panel still turns opaque when a window touches it.
 - When the panel text switches between light and dark, the old and new panel
   crossfade instead of switching at once. When the change comes from a new
   wallpaper, the crossfade follows the wallpaper's own fade.

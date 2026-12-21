@@ -2,6 +2,11 @@
 <schemalist>
   <schema id="org.gnome.shell.extensions.transparent-panel"
           path="/org/gnome/shell/extensions/transparent-panel/">
+    <key name="force-transparency" type="b">
+      <default>false</default>
+      <summary>Always transparent on the desktop</summary>
+      <description>Keep the panel transparent even when its text does not have enough contrast with the wallpaper behind it. The text color still follows the wallpaper. The panel still turns opaque when a window touches it or high contrast is on.</description>
+    </key>
     <key name="text-shadow" type="b">
       <default>false</default>
       <summary>Shadow under the panel text</summary>

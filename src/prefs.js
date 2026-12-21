@@ -17,6 +17,15 @@ export default class TransparentPanelPreferences extends ExtensionPreferences {
         });
         page.add(group);
 
+        const forceRow = new Adw.SwitchRow({
+            title: _('Always Transparent'),
+            subtitle: _('Keep the panel transparent even when its text lacks contrast with the wallpaper'),
+        });
+        group.add(forceRow);
+
+        settings.bind('force-transparency', forceRow, 'active',
+            Gio.SettingsBindFlags.DEFAULT);
+
         const shadowRow = new Adw.SwitchRow({
             title: _('Text Shadow'),
             subtitle: _('Draw a shadow under the text and icons of the transparent panel'),

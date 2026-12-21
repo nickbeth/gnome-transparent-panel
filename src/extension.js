@@ -135,6 +135,7 @@ class PanelTransparency {
             () => this._sync(), this);
 
         this._settings.connectObject(
+            'changed::force-transparency', () => this._evaluate(),
             'changed::text-shadow', () => this._sync(),
             'changed::tray-icon-silhouettes', () => this._sync(),
             this);
@@ -570,7 +571,8 @@ class PanelTransparency {
                 x, 0, width, panelHeight));
         }
 
-        return evaluatePanel(strip, textAreaCharacteristics);
+        return evaluatePanel(strip, textAreaCharacteristics,
+            !!this._settings?.get_boolean('force-transparency'));
     }
 
     // Window tracking
